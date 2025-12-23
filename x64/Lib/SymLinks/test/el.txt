@@ -1,0 +1,127 @@
+# ----------------------------
+# 0. Imports
+# ----------------------------
+from pyspark.sql import SparkSession
+from pyspark.ml import Pipeline
+from pyspark.ml.feature import StringIndexer, OneHotEncoder, VectorAssembler, StandardScaler
+from pyspark.ml.classification import LogisticRegression, RandomForestClassifier, GBTClassifier
+from pyspark.ml.regression import LinearRegression, RandomForestRegressor, GBTRegressor
+from pyspark.ml.evaluation import BinaryClassificationEvaluator, RegressionEvaluator
+import time
+
+# ----------------------------
+# 1. Initialize Spark session
+# ----------------------------
+spark = SparkSession.builder.appName("ReusablePipeline").getOrCreate()
+
+# ----------------------------
+# 2. Load dataset
+# ----------------------------
+# Replace "your_dataset.csv" with your dataset path or table
+data_path = "your_dataset.csv"
+df = spark.read.csv(data_path, header=True, inferSchema=True)
+
+# ----------------------------
+# 3. Create a small sample for prototyping
+# ----------------------------
+sample_fraction = 0.05  # 5% sample, adjust as needed
+sample_df = df.sample(fraction=sample_fraction, seed=42)  # Random sample
+# Alternatively, take first N rows: sample_df = df.limit(1000)
+
+# ----------------------------
+# 4. Basic EDA on sample
+# ----------------------------
+sample_df.printSchema()
+sample_df.show(5, truncate=False)
+sample_df.describe().show()
+# Count nulls per column
+from pyspark.sql.functions import col, sum as sum_
+sample_df.select([sum_(col(c).isNull().cast("int")).alias(c) for c in sample_df.columns]).show()
+
+# ----------------------------
+# 5. Define label & features
+# ----------------------------
+# User should replace these with columns from their dataset
+label_col = "label"  # e.g., "y" for classification, "price" for regression
+categorical_cols = ["cat1", "cat2"]  # Replace with your categorical columns
+numeric_cols = ["num1", "num2", "num3"]  # Replace with your numeric columns
+
+# ----------------------------
+# 6. Build preprocessing stages
+# ----------------------------
+# StringIndexer for all categorical columns
+indexers = [StringIndexer(inputCol=c, outputCol=f"{c}_idx", handleInvalid="keep") for c in categorical_cols]
+
+# OneHotEncoder for indexed categoricals
+ohe = OneHotEncoder(inputCols=[f"{c}_idx" for c in categorical_cols],
+                    outputCols=[f"{c}_ohe" for c in categorical_cols],
+                    dropLast=True)
+
+# VectorAssembler: combine numeric + OHE features
+assembler = VectorAssembler(inputCols=numeric_cols + [f"{c}_ohe" for c in categorical_cols],
+                            outputCol="features_raw")
+
+# Optional: StandardScaler (helpful for models like LogisticRegression/LinearRegression)
+scaler = StandardScaler(inputCol="features_raw", outputCol="features", withMean=False)
+
+# ----------------------------
+# 7. Define model
+# ----------------------------
+# Example: classification or regression
+task_type = "classification"  # "classification" or "regression"
+
+if task_type == "classification":
+    model = LogisticRegression(featuresCol="features", labelCol=label_col)
+    # Alternative: RandomForestClassifier(), GBTClassifier()
+    evaluator = BinaryClassificationEvaluator(labelCol=label_col, rawPredictionCol="rawPrediction", metricName="areaUnderPR")
+else:
+    model = LinearRegression(featuresCol="features", labelCol=label_col)
+    # Alternative: RandomForestRegressor(), GBTRegressor()
+    evaluator = RegressionEvaluator(labelCol=label_col, predictionCol="prediction", metricName="rmse")
+
+# ----------------------------
+# 8. Build pipeline
+# ----------------------------
+pipeline = Pipeline(stages=indexers + [ohe, assembler, scaler, model])
+
+# ----------------------------
+# 9. Train on sample and record time & metric
+# ----------------------------
+start_time = time.time()
+pipeline_model = pipeline.fit(sample_df)
+train_time = time.time() - start_time
+print(f"Training time on sample: {train_time:.2f} seconds")
+
+# Evaluate metric
+pred_sample = pipeline_model.transform(sample_df)
+metric_sample = evaluator.evaluate(pred_sample)
+print(f"Sample metric ({'PR-AUC' if task_type=='classification' else 'RMSE'}): {metric_sample:.4f}")
+
+# ----------------------------
+# 10. Train on full dataset with optional caching/partitioning
+# ----------------------------
+# Decide whether to cache: helpful if data will be reused multiple times
+df.cache()
+
+# Optional: repartition to improve parallelism
+df = df.repartition(8)  # Adjust number based on cluster
+
+start_time_full = time.time()
+full_model = pipeline.fit(df)
+train_time_full = time.time() - start_time_full
+print(f"Training time on full dataset (with cache): {train_time_full:.2f} seconds")
+
+# ----------------------------
+# 11. Batch scoring (simulate future period)
+# ----------------------------
+# Split into "train period" and "future period"
+train_df, future_df = df.randomSplit([0.8, 0.2], seed=42)
+
+# Fit pipeline on training period only
+pipeline_model_train = pipeline.fit(train_df)
+
+# Transform future period (batch scoring)
+pred_future = pipeline_model_train.transform(future_df)
+
+# Show predictions
+pred_future.select("prediction", "features").show(10, truncate=False)

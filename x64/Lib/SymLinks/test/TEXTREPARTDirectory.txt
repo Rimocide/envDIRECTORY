@@ -1,0 +1,47 @@
+# TEXT ANALYTICS AND REPARTING
+from pyspark.sql import SparkSession
+
+# Create Spark session
+spark = SparkSession.builder.appName("test").getOrCreate()
+sc = spark.sparkContext
+
+# Sample dataset: (City, Temperature in Celsius)
+data = [("Karachi", 30), ("Lahore", 28), ("Islamabad", 25), ("Peshawar", 27), ("Quetta", 22)]
+rdd = sc.parallelize(data)
+
+# Show first 5 records before transformation
+print("Before conversion:", rdd.take(5))
+
+# Convert Celsius to Fahrenheit using mapValues
+farenhite_rdd = rdd.mapValues(lambda x: (x * 9/5) + 32)
+
+# Show first 5 records after transformation
+print("After conversion:", farenhite_rdd.take(5))
+
+# Optional: Verify keys unchanged
+print("Distinct city names before:", rdd.keys().distinct().collect())
+print("Distinct city names after:", farenhite_rdd.keys().distinct().collect())
+
+
+# Sample dataset
+numbers = list(range(1, 11))  # 1 to 10
+
+# Create RDD with 3 partitions
+rdd = sc.parallelize(numbers, 3)
+print("Initial partition count:", rdd.getNumPartitions())
+
+# Show contents per partition
+def show_partition(index, iterator):
+    yield (index, list(iterator))
+
+print("Contents per partition:", rdd.mapPartitionsWithIndex(show_partition).collect())
+
+# Repartition to 6 partitions (causes shuffle)
+rdd6 = rdd.repartition(6)
+print("Partition count after repartition:", rdd6.getNumPartitions())
+print("Elements per partition after repartition:", rdd6.mapPartitionsWithIndex(lambda i, it: [(i, list(it))]).collect())
+
+# Coalesce from 6 down to 2 partitions (tries to avoid shuffle)
+rdd2 = rdd6.coalesce(2)
+print("Partition count after coalesce:", rdd2.getNumPartitions())
+print("Elements per partition after coalesce:", rdd2.mapPartitionsWithIndex(lambda i, it: [(i, list(it))]).collect())

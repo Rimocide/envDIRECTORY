@@ -1,0 +1,120 @@
+from pyspark.sql import SparkSession
+
+# Spark session
+spark = SparkSession.builder.appName("BikeAggregations").getOrCreate()
+sc = spark.sparkContext
+
+# ----------------------------
+# Datasets / RDDs
+# ----------------------------
+data_minutes = [12, 7, 15, 9, 6]
+data_station_obs1 = [('S1', 2), ('S2', 5), ('S1', 3), ('S3', 4), ('S2', 1)]
+data_station_obs2 = [('S1', 2), ('S1', 3), ('S2', 1), ('S3', 2)]
+
+rdd_minutes = sc.parallelize(data_minutes)
+rdd_obs1 = sc.parallelize(data_station_obs1)
+rdd_obs2 = sc.parallelize(data_station_obs2)
+
+# ----------------------------
+# 1. Total riding time (reduce)
+# ----------------------------
+total_minutes = rdd_minutes.reduce(lambda x, y: x + y)
+print("Total minutes (reduce):", total_minutes)
+
+# ----------------------------
+# 2. Total via fold with zeroValue=0
+# ----------------------------
+total_minutes_fold = rdd_minutes.fold(0, lambda x, y: x + y)
+print("Total minutes (fold):", total_minutes_fold)
+# 0 is identity for addition because x + 0 = x
+
+# ----------------------------
+# 3. Composite dock-health score (product of minutes)
+# ----------------------------
+product_minutes = rdd_minutes.fold(1, lambda x, y: x * y)
+print("Product of minutes:", product_minutes)
+# 1 is identity for multiplication because x * 1 = x
+
+# ----------------------------
+# 4. Average trip length (aggregate)
+# ----------------------------
+sum_count = rdd_minutes.aggregate(
+    (0, 0),  # zero = (sumMinutes, countTrips)
+    lambda acc, v: (acc[0] + v, acc[1] + 1),  # seqOp
+    lambda acc1, acc2: (acc1[0] + acc2[0], acc1[1] + acc2[1])  # combOp
+)
+average_trip = sum_count[0] / sum_count[1]
+print("Average trip length:", average_trip)
+
+# ----------------------------
+# 5. Arrivals per station (reduceByKey)
+# ----------------------------
+arrivals_per_station = rdd_obs1.reduceByKey(lambda x, y: x + y).collect()
+print("Total arrivals per station:", arrivals_per_station)
+
+# ----------------------------
+# 6. Dock health per station (foldByKey with product)
+# ----------------------------
+dock_health_per_station = rdd_obs2.foldByKey(1, lambda x, y: x * y).collect()
+print("Final dock health per station:", dock_health_per_station)
+
+# ----------------------------
+# 7. (sum, count) per station (aggregateByKey)
+# ----------------------------
+sum_count_per_station = rdd_obs1.aggregateByKey(
+    (0, 0),  # zero = (sumArrivals, countRecords)
+    lambda acc, v: (acc[0] + v, acc[1] + 1),  # seqOp
+    lambda acc1, acc2: (acc1[0] + acc2[0], acc1[1] + acc2[1])  # combOp
+).collect()
+print("Sum and count per station:", sum_count_per_station)
+
+# ----------------------------
+# 8. (min, max) arrivals per station (aggregateByKey)
+# ----------------------------
+min_max_per_station = rdd_obs1.aggregateByKey(
+    (float('inf'), float('-inf')),  # zero = (min, max)
+    lambda acc, v: (min(acc[0], v), max(acc[1], v)),  # seqOp
+    lambda acc1, acc2: (min(acc1[0], acc2[0]), max(acc1[1], acc2[1]))  # combOp
+).collect()
+print("Min and max arrivals per station:", min_max_per_station)
+---------------------------------------------------------------------------------------------------
+
+from pyspark.sql import SparkSession
+
+# Spark session
+spark = SparkSession.builder.appName("RDDJoins").getOrCreate()
+sc = spark.sparkContext
+
+# ----------------------------
+# Datasets
+# ----------------------------
+customers = sc.parallelize([('u1','Ali'), ('u2','Bano'), ('u3','Chen'), ('u1','Ali-dup')])
+cities = sc.parallelize([('u1','LHR'), ('u2','KHI'), ('u4','ISB')])
+
+# ----------------------------
+# 1. Inner Join
+# ----------------------------
+inner_join = customers.join(cities).collect()
+print("Inner Join:", inner_join)
+# Only keys present in both RDDs
+
+# ----------------------------
+# 2. Left Outer Join
+# ----------------------------
+left_outer = customers.leftOuterJoin(cities).collect()
+print("Left Outer Join:", left_outer)
+# All keys from customers; None if missing in cities
+
+# ----------------------------
+# 3. Right Outer Join
+# ----------------------------
+right_outer = customers.rightOuterJoin(cities).collect()
+print("Right Outer Join:", right_outer)
+# All keys from cities; None if missing in customers
+
+# ----------------------------
+# 4. Full Outer Join
+# ----------------------------
+full_outer = customers.fullOuterJoin(cities).collect()
+print("Full Outer Join:", full_outer)
+# All keys from both RDDs; None if missing in either

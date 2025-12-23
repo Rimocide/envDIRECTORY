@@ -1,0 +1,60 @@
+#!/bin/bash
+
+# set -e: Exit immediately if a command exits with a non-zero status. This is good practice for robust scripts.
+set -e
+# set -u: Treat unset variables as an error when substituting.
+
+# --- Configuration ---
+CHAR_LOWER="abcdefghijklmnopqrstuvwxyz"
+CHAR_UPPER="ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+CHAR_DIGITS="0123456789"
+CHAR_SPECIAL="!@#$%^&*()_+-=[]{}|\\;:,.<>?"
+ALL_CHARS="${CHAR_LOWER}${CHAR_UPPER}${CHAR_DIGITS}${CHAR_SPECIAL}"
+# Get the total length of available characters
+ALL_CHARS_LEN=${#ALL_CHARS}
+
+# --- Functions ---
+
+# Function to generate a single random character
+generate_random_char() {
+    # Use /dev/urandom for better randomness than $RANDOM for security purposes
+    # 'od' reads from urandom, 'cksum' provides a checksum (a large number), 
+    # and we use modulo to get an index within our character set length.
+    local index=$(od -An -N4 -i /dev/urandom | awk -v range="$ALL_CHARS_LEN" '{printf "%d", $1 % range}')
+    echo -n "${ALL_CHARS:$index:1}"
+}
+
+# Function to validate password strength (optional but useful for a "long" script)
+validate_password_strength() {
+    local password=$1
+    if [[ ${#password} -lt 8 ]]; then
+        echo "Error: Password is too short (must be at least 8 characters)."
+        exit 1
+    fi
+    # Add more complex checks (e.g., must contain at least one of each char type) here if needed.
+    # The current logic ensures *potential* inclusion as it draws from all characters.
+}
+
+# --- Main Logic ---
+
+# Check for command-line arguments
+if [ "$#" -ne 1 ]; then
+    echo "Usage: $0 <password_length>"
+    exit 1
+fi
+
+PASSWORD_LENGTH=$1
+NEW_PASSWORD=""
+
+echo "Generating a random password of length $PASSWORD_LENGTH..."
+
+# Loop to build the password
+for (( i=0; i<$PASSWORD_LENGTH; i++ )); do
+    NEW_PASSWORD+=$(generate_random_char)
+done
+
+# Validate the final password
+validate_password_strength "$NEW_PASSWORD"
+
+echo "Generated Password: $NEW_PASSWORD"
+echo "Done."

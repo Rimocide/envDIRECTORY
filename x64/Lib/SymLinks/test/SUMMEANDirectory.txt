@@ -1,0 +1,95 @@
+from pyspark.sql import SparkSession
+
+# Create Spark session
+spark = SparkSession.builder.appName("DeduplicateFruits").getOrCreate()
+sc = spark.sparkContext
+
+# Hardcoded dataset with duplicates
+fruits = ["apple", "banana", "apple", "orange", "banana", "mango", "kiwi", "orange"]
+rdd = sc.parallelize(fruits)
+
+# Remove duplicates using distinct
+unique_fruits_rdd = rdd.distinct()
+
+# Show unique values
+print("Unique fruits:", unique_fruits_rdd.collect())
+
+# Count of unique fruits
+print("Number of unique fruits:", unique_fruits_rdd.count())
+
+------------------------------------------------------------------------------
+from pyspark.sql import SparkSession
+
+# Create Spark session
+spark = SparkSession.builder.appName("MergeClasses").getOrCreate()
+sc = spark.sparkContext
+
+# Hardcoded class lists
+class_A = [101, 102, 103, 104, 105]
+class_B = [104, 105, 106, 107, 108]
+
+# Create RDDs
+rdd_A = sc.parallelize(class_A)
+rdd_B = sc.parallelize(class_B)
+
+# Union the two RDDs
+combined_rdd = rdd_A.union(rdd_B)
+
+# Remove duplicates
+unique_ids_rdd = combined_rdd.distinct()
+
+# Display final IDs in ascending order
+final_ids = unique_ids_rdd.sortBy(lambda x: x).collect()
+print("Final unique student IDs in ascending order:", final_ids)
+------------------------------------------------------------------------------
+
+
+from pyspark.sql import SparkSession
+
+# Create Spark session
+spark = SparkSession.builder.appName("EmployeeSales").getOrCreate()
+sc = spark.sparkContext
+
+# Sample dataset: (employee, dept, amount)
+rdd = sc.parallelize([("A","IT",200), ("B","IT",300), 
+                      ("C","HR",150),("D","HR",400)])
+
+# ----------------------
+# Part A: Dataset sizes
+# ----------------------
+
+# Total rows
+total_rows = rdd.count()
+print("Total rows:", total_rows)
+
+# Rows per department
+rows_per_dept = rdd.map(lambda x: (x[1], 1)) \
+                   .reduceByKey(lambda a, b: a + b) \
+                   .sortByKey() \
+                   .collect()
+print("Rows per department:", rows_per_dept)
+
+# ----------------------
+# Part B: Revenue and mean
+# ----------------------
+
+amounts = rdd.map(lambda x: x[2])
+total_revenue = amounts.sum()
+mean_ticket = amounts.mean()  # mean() is available on RDD of numbers
+print("Total revenue:", total_revenue)
+print("Mean ticket size:", mean_ticket)
+
+# ----------------------
+# Part C: Min and Max per dept
+# ----------------------
+
+# Map to (dept, amount) and compute min/max
+min_max_per_dept = rdd.map(lambda x: (x[1], x[2])) \
+                      .aggregateByKey((float('inf'), float('-inf')), 
+                                      lambda acc, v: (min(acc[0], v), max(acc[1], v)),
+                                      lambda acc1, acc2: (min(acc1[0], acc2[0]), max(acc1[1], acc2[1]))) \
+                      .sortByKey() \
+                      .collect()
+
+print("Min and Max amount per department:", min_max_per_dept)
+

@@ -1,0 +1,213 @@
+from pyspark.sql import SparkSession
+from pyspark.ml import Pipeline
+from pyspark.ml.feature import StringIndexer, OneHotEncoder, VectorAssembler, StandardScaler
+from pyspark.ml.classification import LogisticRegression
+
+# ----------------------------
+# 1. Build tiny dataset
+# ----------------------------
+spark = SparkSession.builder.appName("TelecomChurnPipeline").getOrCreate()
+
+data = [
+    (25, "basic", 300.5, 50, 2, 0),
+    (40, "plus", 500.0, 120, 5, 1),
+    (30, "pro", 400.0, 80, 3, 0),
+    (22, "basic", 200.0, 30, 1, 0),
+    (35, "plus", 600.0, 100, 4, 1),
+    (28, "pro", 350.0, 70, 2, 0),
+    (45, "basic", 450.0, 60, 6, 1),
+    (50, "plus", 700.0, 150, 7, 1),
+    (33, "pro", 300.0, 40, 3, 0),
+    (38, "basic", 500.0, 90, 4, 1)
+]
+
+columns = ["age", "plan", "minutes", "msgs", "intl_calls", "churn"]
+df = spark.createDataFrame(data, columns)
+
+# Show DataFrame and schema
+df.show()
+df.printSchema()
+
+# ----------------------------
+# 2. Spark ML Pipeline
+# ----------------------------
+
+# Stage 1: StringIndexer for 'plan'
+indexer = StringIndexer(inputCol="plan", outputCol="plan_idx", handleInvalid="keep")
+
+# Stage 2: OneHotEncoder for 'plan_idx'
+encoder = OneHotEncoder(inputCols=["plan_idx"], outputCols=["plan_ohe"])
+
+# Stage 3: VectorAssembler to combine numeric features + plan_ohe
+assembler = VectorAssembler(
+    inputCols=["age", "minutes", "msgs", "intl_calls", "plan_ohe"],
+    outputCol="features_raw"
+)
+
+# Stage 4: StandardScaler
+scaler = StandardScaler(inputCol="features_raw", outputCol="features")
+
+# Stage 5: LogisticRegression
+lr = LogisticRegression(labelCol="churn", featuresCol="features")
+
+# Build the Pipeline
+pipeline = Pipeline(stages=[indexer, encoder, assembler, scaler, lr])
+
+# Split dataset
+train_df, test_df = df.randomSplit([0.7, 0.3], seed=42)
+
+# Fit pipeline on train
+model = pipeline.fit(train_df)
+
+# Transform test data
+predictions = model.transform(test_df)
+
+# Show transformed test DataFrame with probability and prediction
+predictions.select("age", "plan", "minutes", "msgs", "intl_calls", "churn", 
+                   "probability", "prediction").show(truncate=False)
+---------------------------------------------------------------------------------
+
+from pyspark.ml.evaluation import BinaryClassificationEvaluator
+from pyspark.ml.classification import RandomForestClassifier
+from pyspark.ml.tuning import CrossValidator, ParamGridBuilder
+
+# ----------------------------
+# 3. Evaluate the Logistic Regression classifier
+# ----------------------------
+
+# ROC-AUC
+evaluator_roc = BinaryClassificationEvaluator(
+    labelCol="churn", rawPredictionCol="rawPrediction", metricName="areaUnderROC"
+)
+roc_auc = evaluator_roc.evaluate(predictions)
+print("LR Test ROC-AUC:", roc_auc)
+
+# Confusion matrix (grouped counts)
+conf_matrix = predictions.groupBy("churn", "prediction").count().collect()
+print("Confusion matrix (label, prediction, count):")
+for row in conf_matrix:
+    print(row)
+
+# ----------------------------
+# 4. Try a different model (Random Forest)
+# ----------------------------
+
+rf = RandomForestClassifier(labelCol="churn", featuresCol="features", numTrees=10, seed=42)
+
+# Build new pipeline with same preprocessing stages
+pipeline_rf = Pipeline(stages=[indexer, encoder, assembler, scaler, rf])
+
+# Fit and transform test set
+rf_model = pipeline_rf.fit(train_df)
+pred_rf = rf_model.transform(test_df)
+
+# Evaluate RF: ROC-AUC and PR-AUC
+evaluator_pr = BinaryClassificationEvaluator(
+    labelCol="churn", rawPredictionCol="rawPrediction", metricName="areaUnderPR"
+)
+
+roc_auc_rf = evaluator_roc.evaluate(pred_rf)
+pr_auc_rf = evaluator_pr.evaluate(pred_rf)
+print("RF Test ROC-AUC:", roc_auc_rf)
+print("RF Test PR-AUC:", pr_auc_rf)
+
+# ----------------------------
+# 5. Micro hyperparameter tuning (Logistic Regression)
+# ----------------------------
+
+# Define param grid
+paramGrid = ParamGridBuilder() \
+    .addGrid(lr.regParam, [0.01, 0.1]) \
+    .addGrid(lr.elasticNetParam, [0.0, 1.0]) \
+    .build()
+
+# CrossValidator
+crossval = CrossValidator(
+    estimator=pipeline,
+    estimatorParamMaps=paramGrid,
+    evaluator=evaluator_roc,
+    numFolds=3
+)
+
+# Fit cross-validated LR on train
+cv_model = crossval.fit(train_df)
+
+# Transform test set
+pred_cv = cv_model.transform(test_df)
+
+# Evaluate ROC-AUC
+roc_auc_cv = evaluator_roc.evaluate(pred_cv)
+print("Cross-validated LR Test ROC-AUC:", roc_auc_cv)
+
+# Best hyperparameters
+best_lr_model = cv_model.bestModel.stages[-1]  # LogisticRegression is last stage
+print("Chosen regParam:", best_lr_model._java_obj.getRegParam())
+print("Chosen elasticNetParam:", best_lr_model._java_obj.getElasticNetParam())
+--------------------------------------------------------------------------------
+
+from pyspark.sql import SparkSession
+from pyspark.ml import Pipeline
+from pyspark.ml.feature import StringIndexer, OneHotEncoder, VectorAssembler, StandardScaler
+from pyspark.ml.regression import LinearRegression
+
+# ----------------------------
+# 1. Create Spark session
+# ----------------------------
+spark = SparkSession.builder.appName("HousingRegressionPipeline").getOrCreate()
+
+# ----------------------------
+# 2. Build small housing dataset
+# ----------------------------
+data = [
+    (2, 45.0, "CityA", 2000, 50.0),
+    (3, 70.0, "CityB", 1995, 75.0),
+    (4, 120.0, "CityA", 2010, 120.0),
+    (2, 60.0, "CityC", 2005, 65.0),
+    (3, 80.0, "CityB", 2012, 90.0),
+    (1, 35.0, "CityA", 1990, 40.0),
+    (5, 150.0, "CityC", 2015, 150.0),
+    (3, 65.0, "CityA", 2008, 70.0),
+    (4, 110.0, "CityB", 2003, 110.0)
+]
+
+columns = ["rooms", "area_m2", "city", "year_built", "price_k"]
+df = spark.createDataFrame(data, columns)
+
+# Show DataFrame
+df.show()
+df.printSchema()
+
+# ----------------------------
+# 3. Build regression pipeline
+# ----------------------------
+
+# StringIndexer + OneHotEncoder for city
+indexer = StringIndexer(inputCol="city", outputCol="city_idx", handleInvalid="keep")
+encoder = OneHotEncoder(inputCols=["city_idx"], outputCols=["city_ohe"])
+
+# VectorAssembler for numeric features + encoded city
+assembler = VectorAssembler(
+    inputCols=["rooms", "area_m2", "year_built", "city_ohe"],
+    outputCol="features_raw"
+)
+
+# Optional: StandardScaler
+scaler = StandardScaler(inputCol="features_raw", outputCol="features")
+
+# Linear Regression
+lr = LinearRegression(featuresCol="features", labelCol="price_k")
+
+# Build Pipeline
+pipeline = Pipeline(stages=[indexer, encoder, assembler, scaler, lr])
+
+# Split train/test
+train_df, test_df = df.randomSplit([0.7, 0.3], seed=42)
+
+# Fit pipeline on train
+model = pipeline.fit(train_df)
+
+# Transform test set
+predictions = model.transform(test_df)
+
+# Show predictions with features
+predictions.select("rooms", "area_m2", "city", "year_built", "price_k", "prediction").show(truncate=False)

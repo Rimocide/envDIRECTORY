@@ -1,0 +1,162 @@
+from pyspark.sql import SparkSession
+from pyspark.ml import Pipeline
+from pyspark.ml.feature import StringIndexer, OneHotEncoder, VectorAssembler, StandardScaler
+from pyspark.ml.classification import LogisticRegression
+from pyspark.ml.evaluation import BinaryClassificationEvaluator
+from pyspark.ml.tuning import CrossValidator, ParamGridBuilder
+from pyspark.sql.functions import col
+
+# ----------------------------
+# 1. Load & sanity check
+# ----------------------------
+spark = SparkSession.builder.appName("BankMarketing").getOrCreate()
+
+# Replace this path with the CSV location
+csv_path = "bank-full.csv"
+
+df = spark.read.csv(csv_path, header=True, inferSchema=True, sep=";")
+
+# Basic checks
+print("Total rows:", df.count())
+df.printSchema()
+
+# Class balance
+df.groupBy("y").count().show()
+positive_rate = df.filter(col("y")=="yes").count() / df.count()
+print("Positive rate (y=yes):", positive_rate)
+
+# Confirm 'duration' exists
+if "duration" in df.columns:
+    print("'duration' column is present and will be excluded from features.")
+
+# ----------------------------
+# 2. Split data
+# ----------------------------
+train_df, val_df, test_df = df.randomSplit([0.6, 0.2, 0.2], seed=42)
+
+# ----------------------------
+# 3. Build Spark ML Pipeline
+# ----------------------------
+
+# Label
+label_indexer = StringIndexer(inputCol="y", outputCol="label", handleInvalid="keep")
+
+# Categorical columns
+categorical_cols = ["job","marital","education","default","housing","loan",
+                    "contact","month","day_of_week","poutcome"]
+
+indexers = [StringIndexer(inputCol=c, outputCol=f"{c}_idx", handleInvalid="keep") 
+            for c in categorical_cols]
+
+# OneHotEncoder (drop last category)
+ohe = OneHotEncoder(inputCols=[f"{c}_idx" for c in categorical_cols],
+                    outputCols=[f"{c}_ohe" for c in categorical_cols],
+                    dropLast=True)
+
+# Numeric features
+numeric_cols = ["age","campaign","pdays","previous","emp.var.rate","cons.price.idx",
+                "cons.conf.idx","euribor3m","nr.employed"]
+
+# VectorAssembler
+assembler = VectorAssembler(
+    inputCols=numeric_cols + [f"{c}_ohe" for c in categorical_cols],
+    outputCol="features_raw"
+)
+
+# StandardScaler
+scaler = StandardScaler(inputCol="features_raw", outputCol="features", withMean=False)
+
+# Logistic Regression
+lr = LogisticRegression(labelCol="label", featuresCol="features")
+
+# Build pipeline
+pipeline = Pipeline(stages=[label_indexer] + indexers + [ohe, assembler, scaler, lr])
+
+# ----------------------------
+# 4. Fit pipeline and evaluate on validation
+# ----------------------------
+model = pipeline.fit(train_df)
+pred_val = model.transform(val_df)
+
+evaluator_roc = BinaryClassificationEvaluator(labelCol="label", rawPredictionCol="rawPrediction", metricName="areaUnderROC")
+evaluator_pr = BinaryClassificationEvaluator(labelCol="label", rawPredictionCol="rawPrediction", metricName="areaUnderPR")
+
+roc_auc = evaluator_roc.evaluate(pred_val)
+pr_auc = evaluator_pr.evaluate(pred_val)
+print("Validation ROC-AUC:", roc_auc)
+print("Validation PR-AUC:", pr_auc)
+
+# Confusion matrix at default threshold
+pred_val.groupBy("label", "prediction").count().show()
+
+# ----------------------------
+# 5. Tiny hyperparameter tuning (Logistic Regression)
+# ----------------------------
+paramGrid = ParamGridBuilder() \
+    .addGrid(lr.regParam, [0.0, 0.1]) \
+    .addGrid(lr.elasticNetParam, [0.0, 1.0]) \
+    .build()
+
+crossval = CrossValidator(
+    estimator=pipeline,
+    estimatorParamMaps=paramGrid,
+    evaluator=evaluator_pr,  # optimize areaUnderPR
+    numFolds=3
+)
+
+cv_model = crossval.fit(train_df)
+pred_val_cv = cv_model.transform(val_df)
+
+roc_auc_cv = evaluator_roc.evaluate(pred_val_cv)
+pr_auc_cv = evaluator_pr.evaluate(pred_val_cv)
+print("Tuned Validation ROC-AUC:", roc_auc_cv)
+print("Tuned Validation PR-AUC:", pr_auc_cv)
+
+best_lr_model = cv_model.bestModel.stages[-1]
+print("Best regParam:", best_lr_model._java_obj.getRegParam())
+print("Best elasticNetParam:", best_lr_model._java_obj.getElasticNetParam())
+
+# ----------------------------
+# 6. Threshold tuning (validation → test)
+# ----------------------------
+from pyspark.ml.functions import vector_to_array
+import numpy as np
+
+# Extract probability column
+pred_val_probs = pred_val_cv.select("label", "probability").rdd.map(lambda row: (row.label, float(row.probability[1]))).collect()
+labels, probs = zip(*pred_val_probs)
+
+thresholds = np.arange(0.05, 1.0, 0.05)
+best_f1 = 0
+best_thresh = 0.5
+
+for t in thresholds:
+    tp = sum((p >= t) and (l == 1) for p, l in zip(probs, labels))
+    fp = sum((p >= t) and (l == 0) for p, l in zip(probs, labels))
+    fn = sum((p < t) and (l == 1) for p, l in zip(probs, labels))
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+    f1 = 2*precision*recall/(precision+recall) if (precision+recall) > 0 else 0
+    if f1 > best_f1:
+        best_f1 = f1
+        best_thresh = t
+
+print("Best threshold (max F1 on val):", best_thresh, "with F1:", best_f1)
+
+# Apply threshold on test
+pred_test_cv = cv_model.transform(test_df)
+pred_test_final = pred_test_cv.withColumn("prediction_thresh", (col("probability")[1] >= best_thresh).cast("double"))
+
+# Compute precision, recall, F1
+tp = pred_test_final.filter((col("prediction_thresh")==1) & (col("label")==1)).count()
+fp = pred_test_final.filter((col("prediction_thresh")==1) & (col("label")==0)).count()
+fn = pred_test_final.filter((col("prediction_thresh")==0) & (col("label")==1)).count()
+
+precision_test = tp / (tp + fp) if (tp + fp) > 0 else 0
+recall_test = tp / (tp + fn) if (tp + fn) > 0 else 0
+f1_test = 2*precision_test*recall_test/(precision_test+recall_test) if (precision_test+recall_test) > 0 else 0
+
+pr_auc_test = evaluator_pr.evaluate(pred_test_cv)
+
+print(f"Test precision: {precision_test}, recall: {recall_test}, F1: {f1_test}, PR-AUC: {pr_auc_test}")
+-------------------------------------------------------------------------------------

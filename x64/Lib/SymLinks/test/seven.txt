@@ -1,0 +1,86 @@
+from pyspark.sql import SparkSession
+from pyspark.ml.feature import VectorAssembler, PCA
+from pyspark.ml.clustering import KMeans
+import matplotlib.pyplot as plt
+
+# ----------------------------
+# 1. Load and Inspect the Dataset
+# ----------------------------
+spark = SparkSession.builder.appName("NetflixClustering").getOrCreate()
+
+# Replace with your local CSV path
+csv_path = "netflix_dataset.csv"
+df = spark.read.csv(csv_path, header=True, inferSchema=True)
+
+# Show schema and sample rows
+df.printSchema()
+df.show(5, truncate=False)
+
+# Numeric features
+numeric_cols = [
+    "Total_Library_Size",
+    "Num_TV_Shows",
+    "Num_Movies",
+    "Cost_Per_Month_Basic",
+    "Cost_Per_Month_Standard",
+    "Cost_Per_Month_Premium"
+]
+
+# Country column
+country_col = "Country"
+
+# ----------------------------
+# 2. Prepare Feature Vector
+# ----------------------------
+assembler = VectorAssembler(inputCols=numeric_cols, outputCol="features")
+df_features = assembler.transform(df)
+
+# ----------------------------
+# 3. Train a Clustering Model
+# ----------------------------
+k = 3
+kmeans = KMeans(k=k, seed=42, featuresCol="features", predictionCol="prediction")
+model = kmeans.fit(df_features)
+df_clustered = model.transform(df_features)
+
+# ----------------------------
+# 4. Analyze Each Cluster
+# ----------------------------
+for cluster_id in range(k):
+    countries_in_cluster = df_clustered.filter(df_clustered.prediction == cluster_id).select(country_col).rdd.flatMap(lambda x: x).collect()
+    print(f"\nCluster {cluster_id}: {countries_in_cluster}")
+    # Example analysis: you would inspect numeric summaries per cluster to describe characteristics
+    summary = df_clustered.filter(df_clustered.prediction == cluster_id).select(numeric_cols).describe().show()
+    print(f"Cluster {cluster_id} characteristics summary above\n")
+
+# ----------------------------
+# 5. Apply PCA for Visualization
+# ----------------------------
+pca = PCA(k=2, inputCol="features", outputCol="pca_features")
+pca_model = pca.fit(df_clustered)
+df_pca = pca_model.transform(df_clustered)
+
+# ----------------------------
+# 6. Prepare Data for Plot
+# ----------------------------
+pca_data = df_pca.select("Country", "pca_features", "prediction").collect()
+countries = [row["Country"] for row in pca_data]
+x_coords = [row["pca_features"][0] for row in pca_data]
+y_coords = [row["pca_features"][1] for row in pca_data]
+clusters = [row["prediction"] for row in pca_data]
+
+# ----------------------------
+# 7. Visualize the Clusters
+# ----------------------------
+plt.figure(figsize=(10, 6))
+scatter = plt.scatter(x_coords, y_coords, c=clusters, cmap="Set1", s=100)
+
+# Add labels
+for i, country in enumerate(countries):
+    plt.text(x_coords[i]+0.02, y_coords[i]+0.02, country, fontsize=9)
+
+plt.title("Netflix Countries Clustering (PCA 2D)")
+plt.xlabel("PCA 1")
+plt.ylabel("PCA 2")
+plt.grid(True)
+plt.show()

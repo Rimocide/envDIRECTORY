@@ -1,0 +1,124 @@
+from pyspark.sql import SparkSession
+from pyspark.ml import Pipeline
+from pyspark.ml.feature import StringIndexer, OneHotEncoder, VectorAssembler, StandardScaler
+from pyspark.ml.regression import LinearRegression, RandomForestRegressor
+from pyspark.ml.evaluation import RegressionEvaluator
+from pyspark.ml.tuning import CrossValidator, ParamGridBuilder
+
+# ----------------------------
+# 1. Load & inspect dataset
+# ----------------------------
+spark = SparkSession.builder.appName("StudentPerformanceRegression").getOrCreate()
+
+csv_path = "student-mat.csv"  # Replace with your CSV path
+df = spark.read.csv(csv_path, header=True, inferSchema=True, sep=";")
+
+# Show basic statistics
+numeric_cols = [c for c, t in df.dtypes if t in ("int", "double")]
+df.select(numeric_cols).describe().show()
+
+# Check for nulls
+df.select([sum(col(c).isNull().cast("int")).alias(c) for c in df.columns]).show()
+
+# ----------------------------
+# 2. Train/validation/test split
+# ----------------------------
+train_df, val_df, test_df = df.randomSplit([0.6, 0.2, 0.2], seed=42)
+
+# Optional: check distribution of categorical features
+categorical_cols = [c for c, t in df.dtypes if t == "string"]
+for c in categorical_cols:
+    df.groupBy(c).count().show()
+
+# ----------------------------
+# 3. Build Spark ML pipeline
+# ----------------------------
+
+# Label column
+label_col = "G3"
+
+# Index categorical columns
+indexers = [StringIndexer(inputCol=c, outputCol=f"{c}_idx", handleInvalid="keep") for c in categorical_cols]
+
+# OneHotEncoder for indexed categoricals
+encoder = OneHotEncoder(inputCols=[f"{c}_idx" for c in categorical_cols],
+                        outputCols=[f"{c}_ohe" for c in categorical_cols],
+                        dropLast=True)
+
+# Assemble numeric + one-hot features
+assembler = VectorAssembler(
+    inputCols=numeric_cols + [f"{c}_ohe" for c in categorical_cols],
+    outputCol="features_raw"
+)
+
+# Scale features
+scaler = StandardScaler(inputCol="features_raw", outputCol="features", withMean=False)
+
+# Model: Linear Regression
+lr = LinearRegression(featuresCol="features", labelCol=label_col)
+
+# Build pipeline
+pipeline_lr = Pipeline(stages=indexers + [encoder, assembler, scaler, lr])
+
+# ----------------------------
+# 4. Fit Linear Regression and evaluate
+# ----------------------------
+lr_model = pipeline_lr.fit(train_df)
+pred_val_lr = lr_model.transform(val_df)
+
+evaluator_rmse = RegressionEvaluator(labelCol=label_col, predictionCol="prediction", metricName="rmse")
+evaluator_r2 = RegressionEvaluator(labelCol=label_col, predictionCol="prediction", metricName="r2")
+
+rmse_val_lr = evaluator_rmse.evaluate(pred_val_lr)
+r2_val_lr = evaluator_r2.evaluate(pred_val_lr)
+print("LR Validation RMSE:", rmse_val_lr)
+print("LR Validation R²:", r2_val_lr)
+
+# Test evaluation
+pred_test_lr = lr_model.transform(test_df)
+print("LR Test RMSE:", evaluator_rmse.evaluate(pred_test_lr))
+print("LR Test R²:", evaluator_r2.evaluate(pred_test_lr))
+
+# ----------------------------
+# 5. RandomForestRegressor
+# ----------------------------
+rf = RandomForestRegressor(featuresCol="features", labelCol=label_col, numTrees=50, maxDepth=5, seed=42)
+pipeline_rf = Pipeline(stages=indexers + [encoder, assembler, scaler, rf])
+
+rf_model = pipeline_rf.fit(train_df)
+pred_val_rf = rf_model.transform(val_df)
+pred_test_rf = rf_model.transform(test_df)
+
+rmse_val_rf = evaluator_rmse.evaluate(pred_val_rf)
+r2_val_rf = evaluator_r2.evaluate(pred_val_rf)
+print("RF Validation RMSE:", rmse_val_rf)
+print("RF Validation R²:", r2_val_rf)
+
+print("RF Test RMSE:", evaluator_rmse.evaluate(pred_test_rf))
+print("RF Test R²:", evaluator_r2.evaluate(pred_test_rf))
+
+# ----------------------------
+# 6. Hyperparameter tuning for RF
+# ----------------------------
+paramGrid = ParamGridBuilder() \
+    .addGrid(rf.numTrees, [20, 50]) \
+    .addGrid(rf.maxDepth, [5, 10]) \
+    .build()
+
+cv = CrossValidator(estimator=pipeline_rf,
+                    estimatorParamMaps=paramGrid,
+                    evaluator=evaluator_rmse,
+                    numFolds=3)
+
+cv_model = cv.fit(train_df)
+pred_val_cv = cv_model.transform(val_df)
+pred_test_cv = cv_model.transform(test_df)
+
+print("CV RF Validation RMSE:", evaluator_rmse.evaluate(pred_val_cv))
+print("CV RF Validation R²:", evaluator_r2.evaluate(pred_val_cv))
+print("CV RF Test RMSE:", evaluator_rmse.evaluate(pred_test_cv))
+print("CV RF Test R²:", evaluator_r2.evaluate(pred_test_cv))
+
+best_rf_model = cv_model.bestModel.stages[-1]
+print("Best numTrees:", best_rf_model.getNumTrees)
+print("Best maxDepth:", best_rf_model.getMaxDepth())
